@@ -1,6 +1,6 @@
 # canSniffer
 
-Listen-only CAN recorder, for working out new commands such as charge stop ([#28](https://github.com/fkorhone/simppeliTCU/issues/28)). It records every frame on one bus and streams it over WiFi and USB in `candump` log format. It never transmits, so it cannot upset the car.
+Listen-only CAN recorder, for working out new commands such as charge stop ([#28](https://github.com/fkorhone/simppeliTCU/issues/28)). It records every frame on one bus (two on an ESP32-C6) and streams it over WiFi and USB in `candump` log format. It never transmits, so it cannot upset the car.
 
 ## Build
 
@@ -13,6 +13,17 @@ arduino-cli upload -p <PORT> --fqbn esp32:esp32:esp32s3:CDCOnBoot=cdc tools/canS
 
 The default board is the Waveshare ESP32-S3-RS485-CAN. For a LilyGO T-2CAN (built-in port only) or a plain ESP32 with an SN65HVD230, set `BOARD` in `config.h`; a plain ESP32 builds with `--fqbn esp32:esp32:esp32`.
 
+### ESP32-C6: two buses
+
+The C6 has two CAN controllers, so one board (e.g. a C6 Super Mini) with two SN65HVD230 transceivers records both buses. Set `#define BOARD ESP32_C6_DUAL` in `config.h` and build with `--fqbn esp32:esp32:esp32c6:CDCOnBoot=cdc`.
+
+| Transceiver | CTX | CRX | 3V3 | GND |
+|-------------|-----|-----|-----|-----|
+| 1 (`BUS_NAME`, IT-CAN) | GPIO4 | GPIO5 | 3V3 | GND |
+| 2 (`BUS2_NAME`, AV-CAN) | GPIO6 | GPIO7 | 3V3 | GND |
+
+The marker button is BOOT (GPIO9). Most SN65HVD230 boards carry a 120 ohm resistor (marked `121`, often R2): remove it.
+
 ## Connect
 
 Behind the glovebox, on the TCU connector:
@@ -24,7 +35,7 @@ Behind the glovebox, on the TCU connector:
 
 Ground is #28. Back-probe the pins with the connector still plugged into the TCU, or use the reversible adapter with loopback jumpers from [INSTALLATION.md](../../docs/INSTALLATION.md). The bus is already terminated: if the board has a 120 ohm termination jumper, remove it. With the car asleep, CAN-H to CAN-L should read about 60 ohm both with and without the board connected.
 
-To record two buses at once, use two boards with different `HOSTNAME` and `BUS_NAME`.
+To record two buses at once, use an ESP32-C6, or two boards with different `HOSTNAME` and `BUS_NAME`.
 
 ## Record
 

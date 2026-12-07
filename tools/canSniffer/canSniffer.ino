@@ -1,7 +1,7 @@
 // canSniffer - listen-only CAN recorder for reverse engineering.
 //
-// Records every frame on one CAN bus and streams it over WiFi (TCP) and USB
-// serial in candump log format:
+// Records every frame on one or two CAN buses and streams it over WiFi (TCP)
+// and USB serial in candump log format:
 //
 //   (1733580000.123456) itcan 56E#6608000000
 //
@@ -30,26 +30,44 @@
 #define WAVESHARE_ESP32_S3_RS485_CAN 1
 #define LILYGO_T2CAN                 2
 #define GENERIC_ESP32                3
+#define ESP32_C6_DUAL                4
 
 #ifndef BOARD
 #define BOARD WAVESHARE_ESP32_S3_RS485_CAN
 #endif
 
+struct Bus {
+  const char* name;
+  int txPin;
+  int rxPin;
+  twai_handle_t handle;
+  bool running;
+  uint32_t frames;
+};
+
 #if BOARD == WAVESHARE_ESP32_S3_RS485_CAN
-#define CAN_TX_PIN 15
-#define CAN_RX_PIN 16
+static Bus buses[] = {{BUS_NAME, 15, 16}};
+#define BUTTON_PIN 0
 #elif BOARD == LILYGO_T2CAN
-#define CAN_TX_PIN 7
-#define CAN_RX_PIN 6
+static Bus buses[] = {{BUS_NAME, 7, 6}};
+#define BUTTON_PIN 0
 #elif BOARD == GENERIC_ESP32
 // Any ESP32 plus an SN65HVD230 transceiver; change to match your wiring.
-#define CAN_TX_PIN 5
-#define CAN_RX_PIN 4
+static Bus buses[] = {{BUS_NAME, 5, 4}};
+#define BUTTON_PIN 0
+#elif BOARD == ESP32_C6_DUAL
+// ESP32-C6 (e.g. Super Mini) with two SN65HVD230 transceivers:
+// bus 1 TX GPIO4 RX GPIO5, bus 2 TX GPIO6 RX GPIO7.
+#ifndef BUS2_NAME
+#define BUS2_NAME "avcan"
+#endif
+static Bus buses[] = {{BUS_NAME, 4, 5}, {BUS2_NAME, 6, 7}};
+#define BUTTON_PIN 9
 #else
 #error "Unknown BOARD"
 #endif
 
-#define BUTTON_PIN 0  // BOOT button
+static const int BUS_COUNT = sizeof(buses) / sizeof(buses[0]);
 #define TCP_PORT 2323
 #define MAX_CLIENTS 2
 #define STAT_INTERVAL_MS 10000
@@ -58,7 +76,6 @@ static WiFiServer server(TCP_PORT);
 static WiFiClient clients[MAX_CLIENTS];
 static String clientLine[MAX_CLIENTS];
 
-static uint32_t frameCount = 0;
 static uint32_t sendDrops = 0;
 static uint32_t markCount = 0;
 static bool timeSynced = false;
@@ -102,10 +119,10 @@ static void mark(const char* text) {
   flushOut();
 }
 
-static void emitFrame(const twai_message_t& m) {
+static void emitFrame(const Bus& bus, const twai_message_t& m) {
   char ts[32], line[96];
   timestamp(ts, sizeof(ts));
-  int p = snprintf(line, sizeof(line), "%s %s ", ts, BUS_NAME);
+  int p = snprintf(line, sizeof(line), "%s %s ", ts, bus.name);
   p += snprintf(line + p, sizeof(line) - p, m.extd ? "%08lX#" : "%03lX#", (unsigned long)m.identifier);
   if (m.rtr) {
     p += snprintf(line + p, sizeof(line) - p, "R");
@@ -119,30 +136,41 @@ static void emitFrame(const twai_message_t& m) {
 }
 
 static void emitStat() {
-  twai_status_info_t s;
-  if (twai_get_status_info(&s) != ESP_OK) return;
-  const char* state = s.state == TWAI_STATE_RUNNING ? "running"
-                    : s.state == TWAI_STATE_BUS_OFF ? "bus-off"
-                    : s.state == TWAI_STATE_RECOVERING ? "recovering" : "stopped";
-  char ts[32], line[200];
+  char ts[32], line[220];
   timestamp(ts, sizeof(ts));
-  snprintf(line, sizeof(line),
-           "# STAT %s frames=%lu rx_missed=%lu rx_overrun=%lu bus_errors=%lu queued=%lu send_drops=%lu state=%s time=%s\n",
-           ts, (unsigned long)frameCount, (unsigned long)s.rx_missed_count,
-           (unsigned long)s.rx_overrun_count, (unsigned long)s.bus_error_count,
-           (unsigned long)s.msgs_to_rx, (unsigned long)sendDrops, state,
-           timeSynced ? "ntp" : "uptime");
-  emit(line);
+  for (int b = 0; b < BUS_COUNT; b++) {
+    Bus& bus = buses[b];
+    if (!bus.running) {
+      snprintf(line, sizeof(line), "# STAT %s bus=%s state=failed\n", ts, bus.name);
+      emit(line);
+      continue;
+    }
+    twai_status_info_t s;
+    if (twai_get_status_info_v2(bus.handle, &s) != ESP_OK) continue;
+    const char* state = s.state == TWAI_STATE_RUNNING ? "running"
+                      : s.state == TWAI_STATE_BUS_OFF ? "bus-off"
+                      : s.state == TWAI_STATE_RECOVERING ? "recovering" : "stopped";
+    snprintf(line, sizeof(line),
+             "# STAT %s bus=%s frames=%lu rx_missed=%lu rx_overrun=%lu bus_errors=%lu queued=%lu send_drops=%lu state=%s time=%s\n",
+             ts, bus.name, (unsigned long)bus.frames, (unsigned long)s.rx_missed_count,
+             (unsigned long)s.rx_overrun_count, (unsigned long)s.bus_error_count,
+             (unsigned long)s.msgs_to_rx, (unsigned long)sendDrops, state,
+             timeSynced ? "ntp" : "uptime");
+    emit(line);
+  }
 }
 
 static void startCan() {
-  twai_general_config_t g = TWAI_GENERAL_CONFIG_DEFAULT(
-      (gpio_num_t)CAN_TX_PIN, (gpio_num_t)CAN_RX_PIN, TWAI_MODE_LISTEN_ONLY);
-  g.rx_queue_len = 1024;
-  twai_timing_config_t t = TWAI_TIMING_CONFIG_500KBITS();
-  twai_filter_config_t f = TWAI_FILTER_CONFIG_ACCEPT_ALL();
-  if (twai_driver_install(&g, &t, &f) != ESP_OK || twai_start() != ESP_OK) {
-    Serial.println("# ERROR CAN start failed");
+  for (int b = 0; b < BUS_COUNT; b++) {
+    Bus& bus = buses[b];
+    twai_general_config_t g = TWAI_GENERAL_CONFIG_DEFAULT_V2(
+        b, (gpio_num_t)bus.txPin, (gpio_num_t)bus.rxPin, TWAI_MODE_LISTEN_ONLY);
+    g.rx_queue_len = 1024;
+    twai_timing_config_t t = TWAI_TIMING_CONFIG_500KBITS();
+    twai_filter_config_t f = TWAI_FILTER_CONFIG_ACCEPT_ALL();
+    bus.running = twai_driver_install_v2(&g, &t, &f, &bus.handle) == ESP_OK &&
+                  twai_start_v2(bus.handle) == ESP_OK;
+    if (!bus.running) Serial.printf("# ERROR CAN start failed on %s\n", bus.name);
   }
 }
 
@@ -154,9 +182,11 @@ static void acceptClients() {
       clients[i] = c;
       clients[i].setNoDelay(true);
       clientLine[i] = "";
-      char hello[96];
-      snprintf(hello, sizeof(hello), "# canSniffer bus=%s listen-only 500k\n", BUS_NAME);
-      clients[i].print(hello);
+      clients[i].print("# canSniffer listen-only 500k buses=");
+      for (int b = 0; b < BUS_COUNT; b++) {
+        clients[i].print(buses[b].name);
+        clients[i].print(b + 1 < BUS_COUNT ? "," : "\n");
+      }
       return;
     }
   }
@@ -220,9 +250,13 @@ void loop() {
   checkButton();
 
   twai_message_t m;
-  for (int i = 0; i < 256 && twai_receive(&m, 0) == ESP_OK; i++) {
-    frameCount++;
-    emitFrame(m);
+  for (int b = 0; b < BUS_COUNT; b++) {
+    Bus& bus = buses[b];
+    if (!bus.running) continue;
+    for (int i = 0; i < 256 && twai_receive_v2(bus.handle, &m, 0) == ESP_OK; i++) {
+      bus.frames++;
+      emitFrame(bus, m);
+    }
   }
 
   static uint32_t lastStat = 0;
