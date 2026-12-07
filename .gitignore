@@ -25,3 +25,6 @@ googletest-build/
 # Coverage reports
 coverage.html
 coverage.xml
+
+# canSniffer local WiFi settings
+tools/canSniffer/config.h
