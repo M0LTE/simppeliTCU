@@ -1,6 +1,6 @@
 # canSniffer
 
-Listen-only CAN recorder, for working out new commands such as charge stop ([#28](https://github.com/fkorhone/simppeliTCU/issues/28)). It records every frame on one bus (two on an ESP32-C6) and streams it over WiFi and USB in `candump` log format. It never transmits, so it cannot upset the car.
+Listen-only CAN recorder (see the [charge control plan](../../docs/charge-control-plan.md)), for working out new commands such as charge stop ([#28](https://github.com/fkorhone/simppeliTCU/issues/28)). It records every frame on one bus (two on an ESP32-C6) and streams it over WiFi and USB in `candump` log format. It never transmits, so it cannot upset the car.
 
 ## Build
 
