@@ -8,8 +8,7 @@ Working notes for this fork. Goal: start and stop charging, and see the charge l
 - **The OBD port is little use on a ZE1.** It sits under the steering column behind a small cover, but a CAN gateway stands between it and the car. It only answers diagnostic requests while the car is READY, and nothing while it is parked and charging ([OVMS #1540](https://github.com/openvehicles/Open-Vehicle-Monitoring-System-3/issues/1540)).
 - **The TCU connector is the place to be.** Its 40-pin connector carries IT-CAN (#6/#7), which has the charge level, charging state and the TCU command frames, and AV-CAN (#26/#27), the head unit's bus.
 - **Charge start is known.** Wake with `0x68C 00` every 15 ms until `0x601` appears, then send `0x56E 66 08 00 00` 20 times at 100 ms intervals, then `0x56E 86 00 00 00` 8 times. This overrides the charge timer. simppeliTCU implements it.
-- **Charge stop is not known** ([#28](https://github.com/fkorhone/simppeliTCU/issues/28)). NissanConnect never had it. The idea to test: set the car's charge timer over CAN so it ends now.
-- **Fallback stop:** a metering relay rated for 16 A continuous (e.g. Shelly 1PM Gen3) on the granny lead's socket. A cheap plug-in smart plug will overheat at 10 A for hours.
+- **Charge stop is not known** ([#28](https://github.com/fkorhone/simppeliTCU/issues/28)). NissanConnect never had it. The idea to test: set the car's charge timer over CAN so it ends now. Stop must come from the car: switching the supply to the granny lead is ruled out.
 
 ## Hardware
 
@@ -17,7 +16,6 @@ Working notes for this fork. Goal: start and stop charging, and see the charge l
 |------|------|
 | Waveshare ESP32-S3-RS485-CAN | Permanent unit running simppeliTCU on IT-CAN. Takes the car's 12 V directly. One CAN port. |
 | ESP32-C6 Super Mini + 2 x SN65HVD230 | Recorder for IT-CAN and AV-CAN at once (the C6 has two CAN controllers). Powered from a USB power bank during sessions. |
-| 16 A metering relay | Charge stop until #28 is solved, and energy per session. |
 
 If charge stop turns out to need AV-CAN, the permanent unit needs a second bus. Options then: an MCP2515 board on the Waveshare's spare pins (simppeliTCU already drives one on the LilyGO; check pin availability and 3.3 V compatibility first), or port simppeliTCU to the C6.
 
@@ -47,11 +45,10 @@ The car is a test car, so the harness is spliced with 3-way Wagos rather than th
    - plug in and charge, 10 minutes
    - change the charge timer on the screen: on, off, end time moved by 10 minutes. The gateway may pass timer frames to IT-CAN, which would make #28 a one-bus job.
    - charge finishing or unplugging
-4. **Relay test.** Cut and restore power to the granny lead mid-charge, with the car's timer off. Does charging resume by itself?
-5. **simppeliTCU, passive.** Flash simppeliTCU with the original TCU still on the bus, connect MQTT, check charge level and charging state appear in Home Assistant. Send no commands while the original TCU is connected.
-6. **simppeliTCU, active.** Take the original TCU off IT-CAN, test charge start from Home Assistant with a timer set. Check the 12 V battery voltage each morning for the first few nights.
+4. **simppeliTCU, passive.** Flash simppeliTCU with the original TCU still on the bus, connect MQTT, check charge level and charging state appear in Home Assistant. Send no commands while the original TCU is connected.
+5. **simppeliTCU, active.** Take the original TCU off IT-CAN, test charge start from Home Assistant with a timer set. Check the 12 V battery voltage each morning for the first few nights.
 
-At the end of phase 1 we have charge level and start in Home Assistant, and stop via the relay.
+At the end of phase 1 we have charge level and start in Home Assistant. Until stop is solved, charging ends at the car's own timer end time.
 
 ## Phase 2: ESP32-C6, the charge timer
 
