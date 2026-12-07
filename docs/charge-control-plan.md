@@ -8,7 +8,8 @@ Working notes for this fork. Goal: start and stop charging, and see the charge l
 - **The OBD port is little use on a ZE1.** It sits under the steering column behind a small cover, but a CAN gateway stands between it and the car. It only answers diagnostic requests while the car is READY, and nothing while it is parked and charging ([OVMS #1540](https://github.com/openvehicles/Open-Vehicle-Monitoring-System-3/issues/1540)).
 - **The TCU connector is the place to be.** Its 40-pin connector carries IT-CAN (#6/#7), which has the charge level, charging state and the TCU command frames, and AV-CAN (#26/#27), the head unit's bus.
 - **Charge start is known.** Wake with `0x68C 00` every 15 ms until `0x601` appears, then send `0x56E 66 08 00 00` 20 times at 100 ms intervals, then `0x56E 86 00 00 00` 8 times. This overrides the charge timer. simppeliTCU implements it.
-- **Charge stop is not known** ([#28](https://github.com/fkorhone/simppeliTCU/issues/28)). NissanConnect never had it. The idea to test: set the car's charge timer over CAN so it ends now. Stop must come from the car: switching the supply to the granny lead is ruled out.
+- **Charge stop over CAN is not known** ([#28](https://github.com/fkorhone/simppeliTCU/issues/28)). NissanConnect never had it. Switching the supply to the granny lead is ruled out.
+- **Primary stop route: the control pilot.** Break the pilot wire behind the car's charge inlet with a relay (see [Charge stop via the control pilot](#charge-stop-via-the-control-pilot)). Fallback: set the car's charge timer over CAN so it ends now (phase 2).
 
 ## Hardware
 
@@ -16,6 +17,7 @@ Working notes for this fork. Goal: start and stop charging, and see the charge l
 |------|------|
 | Waveshare ESP32-S3-RS485-CAN | Permanent unit running simppeliTCU on IT-CAN. Takes the car's 12 V directly. One CAN port. |
 | ESP32-C6 Super Mini + 2 x SN65HVD230 | Recorder for IT-CAN and AV-CAN at once (the C6 has two CAN controllers). Powered from a USB power bank during sessions. |
+| Normally closed signal relay + driver | Breaks the control pilot to stop charging. Fails safe: no power means stock charging. |
 
 If charge stop turns out to need AV-CAN, the permanent unit needs a second bus. Options then: an MCP2515 board on the Waveshare's spare pins (simppeliTCU already drives one on the LilyGO; check pin availability and 3.3 V compatibility first), or port simppeliTCU to the C6.
 
@@ -36,6 +38,36 @@ The car is a test car, so the harness is spliced with 3-way Wagos rather than th
 - The buses are already terminated. Disable any 120 ohm termination on our boards. With the car asleep, H to L should read about 60 ohm with and without our board.
 - Pulling the TCU's leg out of the IT-CAN Wagos takes the original TCU off the bus, which is needed before we transmit.
 
+## Charge stop via the control pilot
+
+The charger (EVSE) and the car talk over one low-voltage wire, the control pilot (CP), referenced to protective earth (IEC 61851):
+
+| Pilot (top of the wave) | Meaning |
+|-------------------------|---------|
+| +12 V, steady | No car (state A) |
+| +9 V, 1 kHz PWM | Car plugged in, not charging (state B) |
+| +6 V, 1 kHz PWM | Car charging (state C) |
+
+The bottom of the wave is -12 V. The duty cycle is the current the charger offers: amps = duty % x 0.6 (10 % to 85 %).
+
+Opening the pilot wire between the inlet and the car's electronics looks to the charger like an unplug: it opens its own contactor and the car stops. Closing it again is like plugging back in: charging restarts unless the car's timer holds it, and simppeliTCU's charge start overrides the timer. Proximity (PP) is a separate wire, so the car still knows the plug is in and keeps the connector locked. The break goes behind the inlet rather than in the granny lead, so it works with any charger and the cable stays stock.
+
+### Steps
+
+1. **Find the wire.** Under the bonnet, behind the charge port in the nose. Plug in with the car's timer holding it (state B), and look on the scope, against chassis, for the wire with a 1 kHz square wave from +9 V to -12 V. Work on the harness only with the charger unplugged: the inlet's power pins are live while charging.
+2. **Switch test.** Put a temporary switch in the wire. While charging, open it, then close it after 10 seconds, 10 minutes and an hour. For each, note:
+   - whether charging resumes on its own
+   - any message on the dash or screen, and the charger's lights
+   - whether the connector stays locked
+   - whether the car logs a fault
+
+   Record IT-CAN through the test, with markers. If the car only resumes after a real replug, try a short open-close (a fake replug) after the long pause.
+3. **Build.**
+   - A normally closed relay, rated for low-level signals, in the pilot wire near the inlet. Drive it from an ESP32 GPIO through a transistor or a relay module.
+   - Optionally, sense the pilot: a high-impedance divider with an offset (200 kohm or more in total, so it barely loads the pilot), clamped into an ADC. That reads the top of the wave (state) and the duty cycle (offered current), independently of CAN.
+4. **Where the controller goes.** The Waveshare is behind the glovebox and the inlet is in the nose. Either run the relay's two control wires through the bulkhead from the Waveshare, or put a second small ESP32 at the inlet. Decide once we have seen the space.
+5. **Software.** Add to simppeliTCU an MQTT switch "charging allowed" (relay), and pilot state and offered current sensors if sensing is fitted.
+
 ## Phase 1: Waveshare
 
 1. **Bench check.** Flash [canSniffer](../tools/canSniffer/README.md) (`BUS_NAME "itcan"`), confirm it joins WiFi and streams on port 2323.
@@ -47,10 +79,11 @@ The car is a test car, so the harness is spliced with 3-way Wagos rather than th
    - charge finishing or unplugging
 4. **simppeliTCU, passive.** Flash simppeliTCU with the original TCU still on the bus, connect MQTT, check charge level and charging state appear in Home Assistant. Send no commands while the original TCU is connected.
 5. **simppeliTCU, active.** Take the original TCU off IT-CAN, test charge start from Home Assistant with a timer set. Check the 12 V battery voltage each morning for the first few nights.
+6. **Pilot.** Find the wire and do the switch test (steps 1 and 2 above), recording IT-CAN at the same time.
 
-At the end of phase 1 we have charge level and start in Home Assistant. Until stop is solved, charging ends at the car's own timer end time.
+At the end of phase 1 we have charge level and start in Home Assistant, and know whether breaking the pilot gives a clean stop. If it does, building the relay comes next and phase 2 becomes optional.
 
-## Phase 2: ESP32-C6, the charge timer
+## Phase 2: ESP32-C6, the charge timer (fallback stop)
 
 1. Flash canSniffer with `BOARD ESP32_C6_DUAL`, record IT-CAN and AV-CAN together while repeating the timer changes, one change per marker.
 2. Compare against quiet stretches to find the frames that follow each change.
