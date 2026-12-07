@@ -9,7 +9,10 @@ Working notes for this fork. Goal: start and stop charging, and see the charge l
 - **The TCU connector is the place to be.** Its 40-pin connector carries IT-CAN (#6/#7), which has the charge level, charging state and the TCU command frames, and AV-CAN (#26/#27), the head unit's bus.
 - **Charge start is known.** Wake with `0x68C 00` every 15 ms until `0x601` appears, then send `0x56E 66 08 00 00` 20 times at 100 ms intervals, then `0x56E 86 00 00 00` 8 times. This overrides the charge timer. simppeliTCU implements it.
 - **Charge stop over CAN is not known** ([#28](https://github.com/fkorhone/simppeliTCU/issues/28)). NissanConnect never had it. Switching the supply to the granny lead is ruled out.
-- **Primary stop route: the control pilot.** Break the pilot wire behind the car's charge inlet with a relay (see [Charge stop via the control pilot](#charge-stop-via-the-control-pilot)). Fallback: set the car's charge timer over CAN so it ends now (phase 2).
+- **Stop routes, in order of trying:**
+  1. CAN on the Waveshare: look for charge timer frames on IT-CAN and set the timer to end now (phase 1).
+  2. The control pilot: break the pilot wire behind the car's charge inlet with a relay (phase 2, see [Charge stop via the control pilot](#charge-stop-via-the-control-pilot)).
+  3. CAN with AV-CAN too, recorded on the ESP32-C6 (phase 3).
 
 ## Hardware
 
@@ -38,7 +41,22 @@ The car is a test car, so the harness is spliced with 3-way Wagos rather than th
 - The buses are already terminated. Disable any 120 ohm termination on our boards. With the car asleep, H to L should read about 60 ohm with and without our board.
 - Pulling the TCU's leg out of the IT-CAN Wagos takes the original TCU off the bus, which is needed before we transmit.
 
-## Charge stop via the control pilot
+## Phase 1: Waveshare
+
+1. **Bench check.** Flash [canSniffer](../tools/canSniffer/README.md) (`BUS_NAME "itcan"`), confirm it joins WiFi and streams on port 2323.
+2. **Wire it in.** Power from #1/#28, CAN to #6/#7, original TCU still connected.
+3. **Record IT-CAN** (listen only), marking each step:
+   - car asleep, 5 minutes
+   - plug in and charge, 10 minutes
+   - change the charge timer on the screen: on, off, end time moved by 10 minutes. The gateway may pass timer frames to IT-CAN, which would make #28 a one-bus job.
+   - charge finishing or unplugging
+4. **simppeliTCU, passive.** Flash simppeliTCU with the original TCU still on the bus, connect MQTT, check charge level and charging state appear in Home Assistant. Send no commands while the original TCU is connected.
+5. **simppeliTCU, active.** Take the original TCU off IT-CAN, test charge start from Home Assistant with a timer set. Check the 12 V battery voltage each morning for the first few nights.
+6. **Charge stop over IT-CAN.** If step 3 found frames that follow the timer changes, work them out and replay "timer ends now" while charging. If charging stops and normal timer use still works, implement it in simppeliTCU and offer it upstream for #28.
+
+At the end of phase 1 we have charge level and start in Home Assistant, and either charge stop or a clear answer that IT-CAN alone does not give it.
+
+## Phase 2: charge stop via the control pilot
 
 The charger (EVSE) and the car talk over one low-voltage wire, the control pilot (CP), referenced to protective earth (IEC 61851):
 
@@ -68,22 +86,7 @@ Opening the pilot wire between the inlet and the car's electronics looks to the 
 4. **Where the controller goes.** The Waveshare is behind the glovebox and the inlet is in the nose. Either run the relay's two control wires through the bulkhead from the Waveshare, or put a second small ESP32 at the inlet. Decide once we have seen the space.
 5. **Software.** Add to simppeliTCU an MQTT switch "charging allowed" (relay), and pilot state and offered current sensors if sensing is fitted.
 
-## Phase 1: Waveshare
-
-1. **Bench check.** Flash [canSniffer](../tools/canSniffer/README.md) (`BUS_NAME "itcan"`), confirm it joins WiFi and streams on port 2323.
-2. **Wire it in.** Power from #1/#28, CAN to #6/#7, original TCU still connected.
-3. **Record IT-CAN** (listen only), marking each step:
-   - car asleep, 5 minutes
-   - plug in and charge, 10 minutes
-   - change the charge timer on the screen: on, off, end time moved by 10 minutes. The gateway may pass timer frames to IT-CAN, which would make #28 a one-bus job.
-   - charge finishing or unplugging
-4. **simppeliTCU, passive.** Flash simppeliTCU with the original TCU still on the bus, connect MQTT, check charge level and charging state appear in Home Assistant. Send no commands while the original TCU is connected.
-5. **simppeliTCU, active.** Take the original TCU off IT-CAN, test charge start from Home Assistant with a timer set. Check the 12 V battery voltage each morning for the first few nights.
-6. **Pilot.** Find the wire and do the switch test (steps 1 and 2 above), recording IT-CAN at the same time.
-
-At the end of phase 1 we have charge level and start in Home Assistant, and know whether breaking the pilot gives a clean stop. If it does, building the relay comes next and phase 2 becomes optional.
-
-## Phase 2: ESP32-C6, the charge timer (fallback stop)
+## Phase 3: ESP32-C6, the charge timer with AV-CAN
 
 1. Flash canSniffer with `BOARD ESP32_C6_DUAL`, record IT-CAN and AV-CAN together while repeating the timer changes, one change per marker.
 2. Compare against quiet stretches to find the frames that follow each change.
