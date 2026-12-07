@@ -11,7 +11,7 @@ Working notes for this fork. Goal: start and stop charging, and see the charge l
 - **Charge stop over CAN is not known** ([#28](https://github.com/fkorhone/simppeliTCU/issues/28)). NissanConnect never had it. Switching the supply to the granny lead is ruled out.
 - **Stop routes, in order of trying:**
   1. CAN on the Waveshare: look for charge timer frames on IT-CAN and set the timer to end now (phase 1).
-  2. The control pilot: break the pilot wire behind the car's charge inlet with a relay (phase 2, see [Charge stop via the control pilot](#charge-stop-via-the-control-pilot)).
+  2. The control pilot: break the pilot wire behind the car's charge inlet with a relay ([phase 2](#phase-2-charge-stop-via-the-control-pilot)).
   3. CAN with AV-CAN too, recorded on the ESP32-C6 (phase 3).
 
 ## Hardware
